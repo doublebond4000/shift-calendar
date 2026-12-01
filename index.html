@@ -388,6 +388,17 @@ textarea:focus, input:focus, select:focus { outline: 2px solid rgba(47, 123, 245
 .sr-h small { display: inline; }
 .sr-pay { font-size: 11.5px; font-weight: 800; color: #a06d00; margin-top: 2px; }
 
+/* ---- v2.4：國定假日、獎工、颱風天 ---- */
+.t-holiday { background: var(--red); }
+.t-bonus { background: #b7791f; }
+.t-typhoon, .t-special { background: #0b7285; }
+.c-special b { background: #0b7285; }
+.c-special.on { background: #e3f4f6; box-shadow: inset 0 0 0 1.5px #0b7285; color: #0b5563; }
+.special-row { grid-template-columns: 1fr; margin-top: 7px; }
+.dc-comp { color: var(--leave); }
+.dc-hol { color: #b4152b !important; margin-top: 2px; }
+.comp-line { margin: 0; font-size: 13px; color: #3b4456; line-height: 1.6; }
+
 </style>
 </head>
 <body>
@@ -450,6 +461,7 @@ textarea:focus, input:focus, select:focus { outline: 2px solid rgba(47, 123, 245
         <div class="mark-group">
           <div class="mg-title"><i class="dot ot"></i>加班 <span class="mg-hint">自訂時段會保留成選項，按 ✕ 刪除</span></div>
           <div id="chipsOt" class="chips"></div>
+          <div id="chipsSpecial" class="chips special-row"></div>
           <div class="custom-row ot-row">
             <span class="ot-lbl">自訂時段</span>
             <select id="otFrom" aria-label="加班開始"></select><span class="tilde">~</span><select id="otTo" aria-label="加班結束"></select>
@@ -957,7 +969,9 @@ function removeUserPreset(id) {
 function isUserPreset(id) { return USER.some(p => p.id === id); }
 
 // 存放格式：{ 'YYYY-MM-DD': ['l:病:3', 'o:08~20', 'c:自訂文字'] }
+const TYPHOON = { id: 'typhoon', kind: 'special', tag: '颱風', label: '颱風天出勤（實際上班時數＋額外 8 小時，皆 1 倍）' };
 function baseInfo(id) {
+  if (id === 'typhoon') return TYPHOON;
   if (BY_ID[id]) return BY_ID[id];
   if (/^o:\d{2}~\d{2}$/.test(id)) return otMark(id.slice(2));
   const lm = /^l:([^:]+):(全|\d+(?:\.5)?)$/.exec(id);
@@ -975,13 +989,79 @@ function markInfo(id) {
   return p ? { ...info, color: p.color, user: true } : info;
 }
 
-return { otMark, MARKS, LEAVE_TYPES, hoursText, leaveMark, PRESET_IDS, PALETTE, setUserPresets, getUserPresets, addUserPreset, removeUserPreset, isUserPreset, markInfo };
+return { otMark, MARKS, LEAVE_TYPES, hoursText, leaveMark, PRESET_IDS, PALETTE, setUserPresets, getUserPresets, addUserPreset, removeUserPreset, isUserPreset, TYPHOON, markInfo };
+})();
+
+const __mod_company = (() => {
+// 公司（石化事業部）國定假日加班規定：依「石化事業部 115 年放假日及加班規定一覽表」輪班欄、輪休欄
+// type：
+//   std   出勤：報支國定假日加班；輪休：報支國定假日加班（或補休）8 小時
+//   bonus 出勤：國定假日加班＋依實際出勤時數報支獎工（最多 8 小時）；輪休：8 小時   （元旦、中秋）
+//   comp  出勤：國定假日加班＋依實際出勤時數報支補休（無法補休時可報支加班）；輪休：8 小時（除夕～初二）
+//   vote  出勤：報支國定假日加班；輪休：不報支                                      （全國性投票日）
+//   none  補假：依輪班表出勤，不報支加班或補休
+const { holidayOf, lunarOf } = __mod_holidays;
+
+const T = (name, type) => ({ name, type });
+const TABLE = {
+  2026: {
+    '01-01': T('元旦', 'bonus'),
+    '02-15': T('小年夜', 'std'),
+    '02-16': T('除夕', 'comp'), '02-17': T('春節初一', 'comp'), '02-18': T('春節初二', 'comp'),
+    '02-19': T('春節初三', 'std'), '02-20': T('春節初四', 'none'),
+    '02-27': T('和平紀念日補假', 'none'), '02-28': T('和平紀念日', 'std'),
+    '04-03': T('兒童節補假', 'none'), '04-04': T('兒童節', 'std'),
+    '04-05': T('清明節', 'std'), '04-06': T('清明節補假', 'none'),
+    '05-01': T('勞動節', 'std'), '06-19': T('端午節', 'std'),
+    '09-25': T('中秋節', 'bonus'), '09-28': T('教師節', 'std'),
+    '10-09': T('國慶日補假', 'none'), '10-10': T('國慶日', 'std'),
+    '10-25': T('臺灣光復暨金門古寧頭大捷紀念日', 'std'), '10-26': T('光復節補假', 'none'),
+    '11-28': T('全國性投票日', 'vote'),
+    '12-25': T('行憲紀念日', 'std'),
+  },
+  2027: { '01-01': T('元旦', 'bonus') },
+};
+// 公告完整的年份：表上沒有的日子就不是國定假日
+const COMPLETE_YEARS = new Set([2026]);
+
+const RULE_TEXT = {
+  std: '出勤或輪休皆報支國定假日加班 8 小時',
+  bonus: '出勤：國定假日加班 8 小時＋獎工（實際出勤時數，最多 8 小時）；輪休：國定假日加班 8 小時',
+  comp: '出勤：國定假日加班 8 小時＋補休（實際出勤時數，無法補休可報支加班）；輪休：國定假日加班 8 小時',
+  vote: '出勤報支國定假日加班 8 小時；輪休不報支',
+  none: '補假：依輪班表出勤，不報支加班或補休',
+};
+
+const z = n => String(n).padStart(2, '0');
+
+function companyHoliday(y, m, d) {
+  const key = `${z(m)}-${z(d)}`;
+  const t = TABLE[y];
+  if (t && t[key]) return { ...t[key], official: true };
+  if (COMPLETE_YEARS.has(y)) return null;
+  // 尚未公告的年份：依國定假日推算（僅供參考）
+  const h = holidayOf(y, m, d);
+  if (!h) return null;
+  if (/補假$/.test(h)) return { name: h, type: 'none', official: false };
+  if (h === '開國紀念日' || h === '中秋節') return { name: h, type: 'bonus', official: false };
+  if (h === '除夕') return { name: h, type: 'comp', official: false };
+  if (h === '春節') {
+    const l = lunarOf(y, m, d);
+    if (l.monthNum === 1 && l.day <= 2) return { name: `春節初${l.day === 1 ? '一' : '二'}`, type: 'comp', official: false };
+    if (l.monthNum === 1 && l.day === 3) return { name: '春節初三', type: 'std', official: false };
+    return { name: h, type: 'none', official: false };
+  }
+  return { name: h, type: 'std', official: false };
+}
+
+return { RULE_TEXT, companyHoliday };
 })();
 
 const __mod_summary = (() => {
 // 加班／請假月結：結算期間、加班時數、加班費
 const { shiftOf, noOvertime, needsDiffMark, LABELS, dayNumber, fromDayNumber, ymd, parseYmd } = __mod_shift;
 const { markInfo, LEAVE_TYPES } = __mod_marks;
+const { companyHoliday, RULE_TEXT } = __mod_company;
 
 // 正班時數：早 08:15~16:15＝8、中 16:15~23:15＝7、大夜 前一天 23:15~當天 08:15＝9
 // 加班常是整個班挪移（例：中班加 08~20＝整班提前到 08:15 上班、20:15 下班），
@@ -1013,7 +1093,10 @@ function otCalc(team, y, m, d, range) {
 // 休息日（大休／小休出勤）：前 2 小時 1.33，第 3~8 小時 1.66，第 9 小時起 2.66
 // 輪班差額日（標「差額」的週六）：不論有沒有出勤，自動計 8 小時加班（照休息日前 8 小時倍率），
 //   當天再多上的時數接續算，也就是 2.66
-const RATES = [1.33, 1.66, 2.66];
+// 國定假日加班、獎工、颱風天出勤：皆 1 倍
+const RATES = [1, 1.33, 1.66, 2.66];
+const HOLIDAY_HOURS = 8;
+const TYPHOON_EXTRA = 8;
 const WEEKDAY_TIERS = [[2, 1.33], [Infinity, 1.66]];
 const REST_TIERS = [[2, 1.33], [6, 1.66], [Infinity, 2.66]];
 const DIFF_AUTO_HOURS = 8;
@@ -1039,8 +1122,10 @@ function allocate(tiers, offset, hours) {
 }
 const segFactor = segs => segs.reduce((s, x) => s + x.h * x.rate, 0);
 
-// 一天的加班時數與倍率分段：{ diff, auto: {hours, segs} | null, items: [{range,total,deduct,extra,segs}] }
-function dayOtPay(team, y, m, d, ranges) {
+// 一天的加班時數與倍率分段：
+// { diff, auto: {hours, segs} | null, items: [{range,total,deduct,extra,segs}], extras: [{kind,tag,calc,hours,segs}], compHours, holiday }
+// opts.fullLeave：當天請整天假（不算出勤）；opts.typhoon：颱風天出勤
+function dayOtPay(team, y, m, d, ranges, opts = {}) {
   const diff = isDiffDay(team, y, m, d);
   const tiers = diff || isRestDay(team, y, m, d) ? REST_TIERS : WEEKDAY_TIERS;
   let offset = 0;
@@ -1054,12 +1139,43 @@ function dayOtPay(team, y, m, d, ranges) {
     offset += c.extra;
     return { range: ranges[i], ...c, segs };
   });
-  return { diff, auto, items };
+  // 國定假日（公司規定）與颱風天出勤
+  const extras = [];
+  let compHours = 0;
+  const shiftH = SHIFT_HOURS[shiftOf(team, y, m, d).type];
+  const working = shiftH > 0 && !opts.fullLeave;          // 依輪班表出勤
+  const offRota = shiftH === 0;                            // 輪休
+  const otExtra = items.reduce((t, c) => t + c.extra, 0);
+  const actual = (working ? shiftH : 0) + otExtra;         // 實際出勤時數
+  const hol = companyHoliday(y, m, d);
+  if (hol && hol.type !== 'none' && (working || (offRota && hol.type !== 'vote'))) {
+    extras.push({ kind: 'holiday', tag: '國假', hours: HOLIDAY_HOURS, segs: [{ h: HOLIDAY_HOURS, rate: 1 }],
+      calc: `${hol.name} ${working ? '出勤' : '輪休'} 國定假日加班 ${HOLIDAY_HOURS}h` });
+    if (working && hol.type === 'bonus' && actual > 0) {
+      const b = Math.min(8, actual);
+      extras.push({ kind: 'bonus', tag: '獎工', hours: b, segs: [{ h: b, rate: 1 }], calc: `${hol.name} 獎工（實際出勤 ${actual}h，最多 8h）` });
+    }
+    if (working && hol.type === 'comp') compHours = actual;
+  }
+  if (opts.typhoon) {
+    const h = (working ? shiftH : 0) + TYPHOON_EXTRA;
+    extras.push({ kind: 'typhoon', tag: '颱風', hours: h, segs: [{ h, rate: 1 }],
+      calc: `颱風天出勤 實際上班 ${working ? shiftH : 0}h＋額外 ${TYPHOON_EXTRA}h` });
+  }
+  return { diff, auto, items, extras, compHours, holiday: hol };
 }
+// 從某天的標記清單取出計算需要的資料
+function dayOptsOf(infos) {
+  return {
+    ranges: infos.filter(i => i.kind === 'ot' && i.range).map(i => i.range),
+    opts: { fullLeave: infos.some(i => i.kind === 'leave' && i.hours === 'shift'), typhoon: infos.some(i => i.id === 'typhoon') },
+  };
+}
+function holidayRuleText(hol) { return hol ? RULE_TEXT[hol.type] : ''; }
 // 時薪＝底薪 ÷ 240
 const hourlyOf = base => (Number(base) > 0 ? Number(base) / 240 : 0);
 const fmtMoney = n => Math.round(n).toLocaleString('en-US');
-const segText = segs => segs.map(s => `${s.rate}×${fmtH(s.h)}h`).join('＋');
+const segText = segs => segs.filter(s => s.h > 0).map(s => `${s.rate}×${fmtH(s.h)}h`).join('＋');
 
 // 結算：前個月 26 號 ~ 本月 25 號；1、2 月提早到 20 號
 function periodEnd(m) { return m === 1 || m === 2 ? 20 : 25; }
@@ -1091,25 +1207,33 @@ function monthSummary(team, marks, y, m, base = 0) {
 
 function rangeSummary(team, marks, startK, endK, base = 0) {
   const hourly = hourlyOf(base);
-  const ot = [], leave = [], others = [];
+  const ot = [], leave = [], others = [], comp = [];
   for (let k = startK; k <= endK; k++) {
     const { y: yy, m: mm, d, dow } = fromDayNumber(k);
     const date = ymd(yy, mm, d);
     const list = marks[date] || [];
     const diff = isDiffDay(team, yy, mm, d);
-    if (!list.length && !diff) continue;
+    const hol = companyHoliday(yy, mm, d);
+    if (!list.length && !diff && !(hol && hol.type !== 'none')) continue;
     const sh = shiftOf(team, yy, mm, d);
     const shiftLabel = LABELS[sh.type].full;
     const infos = list.map(markInfo).filter(Boolean);
-    const day = dayOtPay(team, yy, mm, d, infos.filter(i => i.kind === 'ot' && i.range).map(i => i.range));
+    const { ranges, opts } = dayOptsOf(infos);
+    const day = dayOtPay(team, yy, mm, d, ranges, opts);
     const head = { date, dow, shiftType: sh.type, shiftN: sh.n, shiftLabel };
     if (day.auto) {
       const f = segFactor(day.auto.segs);
       ot.push({ ...head, tag: '差額', kind: 'diff', color: '', hours: day.auto.hours, segs: day.auto.segs,
         factor: f, pay: f * hourly, calc: `輪班差額 自動計 ${DIFF_AUTO_HOURS}h`, warn: '' });
     }
+    for (const x of day.extras) {
+      const f = segFactor(x.segs);
+      ot.push({ ...head, tag: x.tag, kind: x.kind, color: '', hours: x.hours, segs: x.segs, factor: f, pay: f * hourly, calc: x.calc, warn: '' });
+    }
+    if (day.compHours) comp.push({ ...head, hours: day.compHours, name: day.holiday.name });
     let oi = 0;
     for (const info of infos) {
+      if (info.kind === 'special') continue;
       const row = { ...head, tag: info.tag, kind: info.kind, color: info.color || '' };
       if (info.kind === 'ot' && info.range) {
         const c = day.items[oi++];
@@ -1144,6 +1268,7 @@ function rangeSummary(team, marks, startK, endK, base = 0) {
     hourly,
     ot: { hours: sum(ot), days: days(ot), items: ot, byRate, factor, pay: factor * hourly },
     leave: { hours: sum(leave), days: days(leave), items: leave, byType },
+    comp: { hours: sum(comp), items: comp },
     others,
   };
 }
@@ -1184,12 +1309,14 @@ function exportText(team, marks, notes, startK, endK, title, mode = 'all', base 
   const rates = s.ot.byRate.filter(r => r.hours > 0);
   if (rates.length) L.push('倍率：' + rates.map(r => `${r.rate}倍 ${fmtH(r.hours)}h`).join('、'));
   if (s.hourly) L.push(`加班費 約 NT$${fmtMoney(s.ot.pay)}（時薪 ${fmtH(s.hourly)}）`);
+  if (s.comp.hours) L.push(`春節補休 ${fmtH(s.comp.hours)}h（無法補休時可報支加班）`);
   const types = s.leave.byType.filter(t => t.hours > 0);
   if (types.length) L.push('假別：' + types.map(t => `${t.name} ${fmtH(t.hours)}h`).join('、'));
   if (s.ot.items.length) {
     L.push('', '[加班]');
     for (const x of s.ot.items) {
-      L.push(`${day(x.date)} ${sh(x.date)} ${x.kind === 'diff' ? '輪班差額' : x.tag} +${fmtH(x.hours)}h${x.hours ? `（${segText(x.segs)}）` : ''}${s.hourly && x.pay ? ` NT$${fmtMoney(x.pay)}` : ''}${x.warn ? ' ⚠差額週大休' : ''}`);
+      const name = { diff: '輪班差額', holiday: '國定假日加班', bonus: '獎工', typhoon: '颱風天出勤' }[x.kind] || x.tag;
+      L.push(`${day(x.date)} ${sh(x.date)} ${name} +${fmtH(x.hours)}h${x.hours ? `（${segText(x.segs)}）` : ''}${s.hourly && x.pay ? ` NT$${fmtMoney(x.pay)}` : ''}${x.warn ? ' ⚠差額週大休' : ''}`);
     }
   }
   if (s.leave.items.length) {
@@ -1204,7 +1331,7 @@ function exportText(team, marks, notes, startK, endK, title, mode = 'all', base 
   return L.join('\n');
 }
 
-return { SHIFT_HOURS, rangeHours, dayOtCalc, otCalc, RATES, DIFF_AUTO_HOURS, isDiffDay, segFactor, dayOtPay, hourlyOf, fmtMoney, segText, periodEnd, settlementRange, periodOf, fmtH, quarterRange, quarterOf, monthSummary, rangeSummary, exportText };
+return { SHIFT_HOURS, rangeHours, dayOtCalc, otCalc, RATES, HOLIDAY_HOURS, TYPHOON_EXTRA, DIFF_AUTO_HOURS, isDiffDay, segFactor, dayOtPay, dayOptsOf, holidayRuleText, hourlyOf, fmtMoney, segText, periodEnd, settlementRange, periodOf, fmtH, quarterRange, quarterOf, monthSummary, rangeSummary, exportText };
 })();
 
 const __mod_notify = (() => {
@@ -1312,10 +1439,10 @@ const { shiftOf, needsDiffMark, noOvertime, LABELS, TEAMS, dayNumber, fromDayNum
 const { lunarOf, holidayOf, OFFICIAL_YEARS } = __mod_holidays;
 const { load, save, isNative } = __mod_storage;
 const notify = __mod_notify;
-const { MARKS, markInfo, otMark, PRESET_IDS, LEAVE_TYPES, leaveMark, setUserPresets, getUserPresets, addUserPreset, removeUserPreset, isUserPreset } = __mod_marks;
-const { rangeSummary, settlementRange, quarterRange, quarterOf, periodOf, dayOtPay, segFactor, segText, hourlyOf, fmtMoney, fmtH, SHIFT_HOURS, DIFF_AUTO_HOURS, exportText } = __mod_summary;
+const { MARKS, TYPHOON, markInfo, otMark, PRESET_IDS, LEAVE_TYPES, leaveMark, setUserPresets, getUserPresets, addUserPreset, removeUserPreset, isUserPreset } = __mod_marks;
+const { rangeSummary, settlementRange, quarterRange, quarterOf, periodOf, dayOtPay, dayOptsOf, holidayRuleText, segFactor, segText, hourlyOf, fmtMoney, fmtH, SHIFT_HOURS, DIFF_AUTO_HOURS, exportText } = __mod_summary;
 
-const APP_VERSION = '2.3';
+const APP_VERSION = '2.4';
 const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
 const $ = id => document.getElementById(id);
 const cap = window.Capacitor;
@@ -1563,12 +1690,13 @@ function renderSummary() {
       <div class="stat leave"><div class="sl">請假</div><div class="sv">${fmtH(s.leave.hours)}<small>小時</small></div><div class="sd">${s.leave.days} 天</div></div>
     </div>
     <section><h3><i class="dot ot"></i>加班明細</h3>${list(s.ot.items, '+', '這期沒有加班紀錄')}</section>
+    ${s.comp.hours ? `<section><h3><i class="dot leave"></i>春節出勤補休</h3><p class="comp-line">共 <b>${fmtH(s.comp.hours)}</b> 小時補休（${s.comp.items.map(c => `${parseYmd(c.date).m}/${parseYmd(c.date).d} ${esc(c.name)} ${fmtH(c.hours)}h`).join('、')}）；無法補休時可報支加班。</p></section>` : ''}
     <section><h3><i class="dot leave"></i>各假別統計</h3>
       <div class="ltype-grid">${s.leave.byType.map(t => `<div class="ltype${t.hours || t.count ? '' : ' zero'}"><div class="ln">${t.name}</div><div class="lv">${fmtH(t.hours)}<small>小時</small></div><div class="ld">${t.days} 天</div></div>`).join('')}</div>
     </section>
     <section><h3><i class="dot leave"></i>請假明細</h3>${list(s.leave.items, '−', '這期沒有請假紀錄')}</section>
     ${s.others.length ? `<section><h3><i class="dot other"></i>其他標記（不計時數）</h3>${list(s.others, '', '')}</section>` : ''}
-    <p class="hint foot-note">以 ${state.team} 班班表計算（上方班別選單可切換）。正班：早班 08:15~16:15、中班 16:15~23:15、大夜 前一天 23:15~當天 08:15。加班時數＝加班時段總長扣掉當天整班時數（班別挪移也適用，例：中班加 08~20 ＝ 12 − 7 ＝ 5 小時），同一天多筆只扣一次；休假日出勤全數計入。跨夜時段（如 20~08、23~11）記在結束那天，和大夜班同一天。公司結算期間為前月 26 日至本月 25 日，1、2 月提早到 20 日；季結算由三個公司結算月組成（例：第 4 季＝9/26～12/25）。加班費：時薪＝底薪÷240；平日延長工時前 2 小時 1.33 倍、之後 1.66 倍；大休／小休出勤前 2 小時 1.33 倍、第 3～8 小時 1.66 倍、第 9 小時起 2.66 倍；輪班差額日不論是否出勤自動計 8 小時（1.33×2＋1.66×6），當天再多上的時數以 2.66 倍計。金額為試算，以公司薪資單為準。點明細可跳到該日。</p>`;
+    <p class="hint foot-note">以 ${state.team} 班班表計算（上方班別選單可切換）。正班：早班 08:15~16:15、中班 16:15~23:15、大夜 前一天 23:15~當天 08:15。加班時數＝加班時段總長扣掉當天整班時數（班別挪移也適用，例：中班加 08~20 ＝ 12 − 7 ＝ 5 小時），同一天多筆只扣一次；休假日出勤全數計入。跨夜時段（如 20~08、23~11）記在結束那天，和大夜班同一天。公司結算期間為前月 26 日至本月 25 日，1、2 月提早到 20 日；季結算由三個公司結算月組成（例：第 4 季＝9/26～12/25）。加班費：時薪＝底薪÷240；平日延長工時前 2 小時 1.33 倍、之後 1.66 倍；大休／小休出勤前 2 小時 1.33 倍、第 3～8 小時 1.66 倍、第 9 小時起 2.66 倍；輪班差額日不論是否出勤自動計 8 小時（1.33×2＋1.66×6），當天再多上的時數以 2.66 倍計。國定假日依公司公告（石化事業部 115 年一覽表）：輪班出勤或輪休皆報支國定假日加班 8 小時（1 倍），元旦、中秋出勤另報獎工（實際出勤時數，最多 8 小時），除夕～初二出勤另計補休，補假日不報支。颱風天出勤：實際上班時數＋額外 8 小時，皆 1 倍。金額為試算，以公司薪資單為準。點明細可跳到該日。</p>`;
 }
 
 // ---------- 彈窗 ----------
@@ -1621,8 +1749,9 @@ function renderChips() {
   const users = getUserPresets().map(p => markInfo(p.id)).filter(Boolean);
   $('chipsOt').innerHTML = [...MARKS, ...users.filter(i => i.kind === 'ot')].map(chipHtml).join('');
   $('chipsOther').innerHTML = users.filter(i => i.kind === 'custom').map(chipHtml).join('');
+  $('chipsSpecial').innerHTML = chipHtml(TYPHOON);
   // 只剩舊版代號等「不在選項裡」的已選標記才列在這
-  const customs = state.editMarks.filter(x => !PRESET_IDS.has(x) && !isUserPreset(x)).map(markInfo).filter(i => i && i.kind !== 'leave');
+  const customs = state.editMarks.filter(x => !PRESET_IDS.has(x) && !isUserPreset(x)).map(markInfo).filter(i => i && i.kind !== 'leave' && i.kind !== 'special');
   $('chipsCustom').innerHTML = customs.map(chipHtml).join('');
   $('customBlock').hidden = !customs.length;
   renderDayCalc();
@@ -1632,28 +1761,35 @@ function renderDayCalc() {
   const { y, m, d } = parseYmd(state.editing);
   let ot = 0, leave = 0, any = false;
   const infos = state.editMarks.map(markInfo).filter(Boolean);
-  const ranges = infos.filter(i => i.kind === 'ot' && i.range).map(i => i.range);
-  const pay = dayPayInfo(y, m, d, ranges);
+  const pay = dayPayInfo(y, m, d, infos);
   if (pay.hours) { ot = pay.hours; any = true; }
+  if (pay.holiday || pay.comp) any = true;
   for (const info of infos) {
     if (info.kind === 'leave') { leave += info.hours === 'shift' ? SHIFT_HOURS[shiftOf(state.team, y, m, d).type] : info.hours; any = true; }
   }
   const el = $('dayCalc');
   el.hidden = !any;
   const parts = [];
-  if (ot) parts.push(`<span class="dc-ot">加班 +${fmtH(ot)} 小時${pay.diff ? `（含輪班差額 ${DIFF_AUTO_HOURS}h）` : ''}${pay.money != null ? `　≈ NT$ ${fmtMoney(pay.money)}` : ''}</span>`);
+  if (ot) parts.push(`<span class="dc-ot">加班 +${fmtH(ot)} 小時${pay.parts.length ? `（含${pay.parts.join('、')}）` : ''}${pay.money != null ? `　≈ NT$ ${fmtMoney(pay.money)}` : ''}</span>`);
+  if (pay.comp) parts.push(`<span class="dc-comp">補休 ${fmtH(pay.comp)} 小時</span>`);
   if (leave) parts.push(`<span class="dc-leave">請假 ${fmtH(leave)} 小時</span>`);
   if (!parts.length) parts.push('<span>本日不計時數</span>');
   const note = ot ? (pay.money != null ? segText(pay.segs) + `（時薪 ${fmtH(hourlyOf(state.baseSalary))}）` : '到月結頁輸入底薪，就會顯示加班費') : '加班時數＝時段總長扣掉當天整班時數';
-  el.innerHTML = `${state.team}班 ${shiftText(state.team, y, m, d)}｜${parts.join('　')}<small>${note}</small>`;
+  const holNote = pay.holiday ? `<small class="dc-hol">${esc(pay.holiday.name)}：${esc(holidayRuleText(pay.holiday))}${pay.holiday.official ? '' : '（依國定假日推算，以公司公告為準）'}</small>` : '';
+  el.innerHTML = `${state.team}班 ${shiftText(state.team, y, m, d)}｜${parts.join('　')}<small>${note}</small>${holNote}`;
 }
-// 某天的加班時數、倍率分段與加班費（含輪班差額自動 8 小時）
-function dayPayInfo(y, m, d, ranges) {
-  const p = dayOtPay(state.team, y, m, d, ranges);
-  const segs = [...(p.auto ? p.auto.segs : []), ...p.items.flatMap(i => i.segs)];
-  const hours = (p.auto ? p.auto.hours : 0) + p.items.reduce((s, i) => s + i.extra, 0);
+// 某天的加班時數、倍率分段與加班費（含輪班差額、國定假日、獎工、颱風天）
+function dayPayInfo(y, m, d, infos) {
+  const { ranges, opts } = dayOptsOf(infos);
+  const p = dayOtPay(state.team, y, m, d, ranges, opts);
+  const segs = [...(p.auto ? p.auto.segs : []), ...p.items.flatMap(i => i.segs), ...p.extras.flatMap(x => x.segs)];
+  const hours = (p.auto ? p.auto.hours : 0) + p.items.reduce((s, i) => s + i.extra, 0) + p.extras.reduce((s, x) => s + x.hours, 0);
+  const parts = [];
+  if (p.auto) parts.push(`輪班差額 ${DIFF_AUTO_HOURS}h`);
+  for (const x of p.extras) parts.push(`${{ holiday: '國定假日加班', bonus: '獎工', typhoon: '颱風天' }[x.kind]} ${fmtH(x.hours)}h`);
   const hourly = hourlyOf(state.baseSalary);
-  return { diff: p.diff, hours, segs, money: hourly ? segFactor(segs) * hourly : null };
+  const hol = p.holiday && p.holiday.type !== 'none' ? p.holiday : (p.holiday || null);
+  return { diff: p.diff, hours, segs, parts, comp: p.compHours, holiday: hol, money: hourly ? segFactor(segs) * hourly : null };
 }
 // 請假：先選假別（上排），再選時數（下排）；同一假別只留一個時數
 function renderLeavePicker() {
@@ -1699,12 +1835,11 @@ function toggleMark(id) {
   if (adding) state.editMarks.push(id); else state.editMarks.splice(i, 1);
   renderChips();
   const info = markInfo(id);
-  if (adding && info && info.kind === 'ot') toastDayPay();
+  if (adding && info && (info.kind === 'ot' || info.kind === 'special')) toastDayPay();
 }
 function toastDayPay() {
   const { y, m, d } = parseYmd(state.editing);
-  const ranges = state.editMarks.map(markInfo).filter(i => i && i.kind === 'ot' && i.range).map(i => i.range);
-  const p = dayPayInfo(y, m, d, ranges);
+  const p = dayPayInfo(y, m, d, state.editMarks.map(markInfo).filter(Boolean));
   if (!p.hours) return;
   toast(p.money != null ? `這天加班 ${fmtH(p.hours)} 小時，賺 NT$ ${fmtMoney(p.money)} 💰` : `這天加班 ${fmtH(p.hours)} 小時（輸入底薪可算加班費）`);
 }
